@@ -95,7 +95,8 @@ input[type=text],input[type=search],input[type=tel],select,textarea{background:v
 .seg{display:flex;gap:4px;background:var(--chip);border-radius:9px;padding:3px;overflow-x:auto;margin-block:10px}
 .seg button{flex:1;border:0;background:transparent;border-radius:7px;padding:7px 10px;font-weight:600;cursor:pointer;white-space:nowrap;color:var(--muted)}
 .seg button[aria-selected="true"]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px color-mix(in srgb,var(--ink) 15%,transparent)}
-.filters{display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:8px}
+.filters{display:grid;grid-template-columns:1fr auto auto;gap:8px;margin-bottom:8px}
+@media (max-width:560px){.filters{grid-template-columns:1fr 1fr}.filters input{grid-column:1/-1}}
 .list{max-height:70vh;overflow:auto;border-top:1px solid var(--line)}
 .pl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 2px;border-bottom:1px solid var(--line)}
 .pl .rk{font-family:var(--display);font-weight:700;font-size:1.1rem;color:var(--muted);text-align:center}
@@ -275,7 +276,10 @@ function impact(p){
   if(p.wk>=10&&p.wavg>0) bowl=(B.wAvg/p.wavg)*Math.pow(B.econ/p.econ,B.econW)*Math.pow((p.wk/p.m)/B.wpm,0.5)*Math.pow(Math.min(1,p.wk/B.wkFull),0.35);
   return Math.max(bat,bowl)+0.5*Math.min(bat,bowl);
 }
-const PLAYERS=RAW.map((r,i)=>({id:"p"+i,name:r[0],team:r[1],role:r[2],m:r[3],runs:r[4],avg:r[5],sr:r[6],wk:r[7],wavg:r[8],econ:r[9],os:OVERSEAS.has(r[0])}));
+/* Indian players who hadn't played for India by the 2025 season (best guess) */
+const UNCAPPED=new Set(["Prabhsimran Singh","Priyansh Arya","Ayush Badoni","Shashank Singh","Nehal Wadhera","Angkrish Raghuvanshi","Shahrukh Khan","Rahul Tewatia","Abdul Samad","Yash Dayal","Vaibhav Arora","Mohsin Khan","Rasikh Salam","Digvesh Rathi"]);
+const PLAYERS=RAW.map((r,i)=>({id:"p"+i,name:r[0],team:r[1],role:r[2],m:r[3],runs:r[4],avg:r[5],sr:r[6],wk:r[7],wavg:r[8],econ:r[9],os:OVERSEAS.has(r[0]),uncapped:UNCAPPED.has(r[0])}));
+PLAYERS.forEach(p=>p.kind=p.os?"OS":p.uncapped?"UNC":"CAP");
 PLAYERS.forEach(p=>p.raw=impact(p));
 {const max=Math.max(...PLAYERS.map(p=>p.raw));PLAYERS.forEach(p=>p.rating=Math.round(100*p.raw/max));}
 PLAYERS.sort((a,b)=>b.rating-a.rating).forEach((p,i)=>{p.rank=i+1;
@@ -442,7 +446,7 @@ let names=["Team 1","Team 2","Team 3","Team 4","Team 5"];
 try{const n=JSON.parse(ls("ipl-auction-names"));if(Array.isArray(n)&&n.length===5)names=n;}catch(e){}
 
 /* ---------- render ---------- */
-const UI={tab:"available",role:"ALL",q:""};
+const UI={tab:"available",role:"ALL",kind:"ALL",q:""};
 const app=document.getElementById("app");
 function renderStatus(){const el=document.getElementById("status");if(!el)return;
   el.textContent=MODE==="local"?"This device only":MODE==="shared"?(connected?"● Live":"○ Connecting…"):"";}
@@ -521,16 +525,17 @@ function catalogue(withActions){
   const u=UI;const counts={available:0,sold:0,unsold:0};
   PLAYERS.forEach(p=>{const s=status(p.id);if(s==="live"||s==="available")counts.available++;else counts[s]++;});
   let list=PLAYERS.filter(p=>{const s=status(p.id);const tabOk=u.tab==="available"?(s==="available"||s==="live"):s===u.tab;
-    return tabOk&&(u.role==="ALL"||p.role===u.role||(u.role==="BAT"&&p.role==="WK"))&&(!u.q||p.name.toLowerCase().includes(u.q.toLowerCase())||p.team.toLowerCase()===u.q.toLowerCase());});
+    return tabOk&&(u.kind==="ALL"||p.kind===u.kind)&&(u.role==="ALL"||p.role===u.role||(u.role==="BAT"&&p.role==="WK"))&&(!u.q||p.name.toLowerCase().includes(u.q.toLowerCase())||p.team.toLowerCase()===u.q.toLowerCase());});
   const canNom=withActions&&canNominate();
   return `<div class="seg" role="tablist">${[["available","Available"],["sold","Sold"],["unsold","Unsold"]].map(([k,l])=>`<button role="tab" aria-selected="${u.tab===k}" data-tab="${k}">${l} · ${counts[k]}</button>`).join("")}</div>
   <div class="filters"><input type="search" id="q" placeholder="Search player or IPL team" value="${esc(u.q)}" aria-label="Search players">
+    <select id="kind" aria-label="Player type">${[["ALL","All players"],["CAP","Capped Indian"],["UNC","Uncapped Indian"],["OS","Overseas"]].map(([v,l])=>`<option value="${v}" ${u.kind===v?"selected":""}>${l}</option>`).join("")}</select>
     <select id="role" aria-label="Role">${[["ALL","All roles"],["BAT","Batters"],["BOWL","Bowlers"],["AR","All-rounders"],["WK","Keepers"]].map(([v,l])=>`<option value="${v}" ${u.role===v?"selected":""}>${l}</option>`).join("")}</select></div>
   <div class="list">${list.map(p=>{const s=status(p.id);const sd=S.sold[p.id];
     const right=s==="sold"?`<span class="price sold">${money(sd.price)}</span><span class="small muted">${esc(S.auction?S.auction.names[sd.team]:"")}</span>`
       :s==="live"?`<span class="chip you">On the block</span>`
       :`<span class="price">${money(p.base)}</span>${canNom?`<button class="btn tiny" data-nom="${p.id}">Auction</button>`:`<span class="small muted">base</span>`}`;
-    return `<div class="pl"><div style="min-width:0"><span class="nm">${esc(p.name)}</span><span class="chips"><span class="chip ${p.role}">${p.role}</span><span class="chip">${esc(p.team)}</span>${p.os?'<span class="chip os">OS</span>':""}</span></div><div class="rt">${right}</div></div>`}).join("")||'<p class="muted">No players here.</p>'}</div>`;
+    return `<div class="pl"><div style="min-width:0"><span class="nm">${esc(p.name)}</span><span class="chips"><span class="chip ${p.role}">${p.role}</span><span class="chip">${esc(p.team)}</span>${p.os?'<span class="chip os">OS</span>':p.uncapped?'<span class="chip">Uncapped</span>':""}</span></div><div class="rt">${right}</div></div>`}).join("")||'<p class="muted">No players here.</p>'}</div>`;
 }
 function squadsView(){
   const a=S.auction,m=mySeat();
@@ -602,7 +607,7 @@ document.addEventListener("input",e=>{
   m=id.match(/^rphone(\d)$/);
   if(m&&S.auction){const i=+m[1],n=S.auction.names[i];PHONES[pkey(n)]=e.target.value;savePhones();const w=document.getElementById("rwa"+i);w.href=waFor(n,e.target.value);w.classList.toggle("off",!okPhone(e.target.value));}
 });
-document.addEventListener("change",e=>{if(e.target.id==="role"){UI.role=e.target.value;render();}});
+document.addEventListener("change",e=>{if(e.target.id==="role"||e.target.id==="kind"){UI[e.target.id]=e.target.value;render();}});
 boot();
 </script>
 </body></html>
