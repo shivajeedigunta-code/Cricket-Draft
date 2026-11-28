@@ -281,7 +281,7 @@ PLAYERS.forEach(p=>p.raw=impact(p));
 PLAYERS.sort((a,b)=>b.rating-a.rating).forEach((p,i)=>{p.rank=i+1;
   p.base=p.rank<=20?200:p.rank<=40?150:p.rank<=60?100:p.rank<=80?75:p.rank<=100?50:30; /* base price by impact ranking */});
 const BYID=Object.fromEntries(PLAYERS.map(p=>[p.id,p]));
-const TEAMS=5, PURSE=10000, SQUAD=15, MAX_OS=8, MIN_SLOT=30, OPEN_MS=20000, BID_MS=12000;
+const TEAMS=5, PURSE=10000, SQUAD=15, MAX_OS=8, MIN_SLOT=30, OPEN_MS=30000, BID_MS=30000;
 function inc(l){return l<100?5:l<200?10:l<500?20:25;}
 function money(l){l=Math.round(l);if(!l)return "₹0";return l>=100?"₹"+(l/100).toFixed(2).replace(/\.?0+$/,"")+" Cr":"₹"+l+" L";}
 function statLine(p){const o=[`${p.m} m`];if(p.runs>=150)o.push(`${p.runs.toLocaleString()} runs, SR ${Math.round(p.sr)}`);if(p.wk>=10)o.push(`${p.wk} wkts, econ ${p.econ.toFixed(1)}`);return o.join(" · ");}
@@ -466,7 +466,7 @@ function setupView(){
       <h2>New auction</h2>
       <p class="muted" style="margin:0">Five teams bid for IPL players. Each player has a base price set from their IPL stats and impact. The highest bid when the timer runs out wins the player.</p>
       <div class="rules"><div><b>₹100 Cr</b><span class="small muted">purse per team</span></div><div><b>15</b><span class="small muted">players max</span></div><div><b>8</b><span class="small muted">overseas max</span></div></div>
-      <p class="small muted" style="margin:0">Teams take turns bringing up a player (Team 1, then Team 2, and so on). The timer gives 20 seconds for an opening bid, and every new bid resets it to 12 seconds. Teams must keep at least ₹30 L for each empty squad slot.</p>
+      <p class="small muted" style="margin:0">Teams take turns bringing up a player (Team 1, then Team 2, and so on). Each player gets a 30-second timer, and every new bid resets it to 30 seconds. Teams must keep at least ₹30 L for each empty squad slot.</p>
     </div>
     <div class="field" style="gap:10px">
       <h3>The five teams</h3>
