@@ -338,6 +338,13 @@ function team(t){
   const spent=list.reduce((a,x)=>a+x.price,0);
   return {list,spent,left:PURSE-spent,n:list.length,os:list.filter(x=>x.p.os).length};
 }
+function turnTeam(){return S.auction?((+S.auction.turn||0)%TEAMS):0;}
+function canNominate(){ // the team whose turn it is; the auctioneer can step in for an absent friend
+  if(!S.auction||(S.lot&&S.lot.status==="open"))return false;
+  if(MODE==="local"||isOwner())return true;
+  return mySeat()===turnTeam();
+}
+function nextTurn(from){for(let k=1;k<=TEAMS;k++){const t=(from+k)%TEAMS;if(team(t).n<SQUAD)return t;}return (from+1)%TEAMS;}
 function maxBid(t){const s=team(t);return s.left-Math.max(0,SQUAD-s.n-1)*MIN_SLOT;}
 function nextBid(lot){const p=BYID[lot.pid];return lot.team<0?p.base:lot.bid+inc(lot.bid);}
 function canBid(t,lot){
@@ -362,7 +369,7 @@ function toast(m){toastMsg=m;clearTimeout(toastT);toastT=setTimeout(()=>{toastMs
 async function run(fn){if(busy)return;busy=true;try{await fn();}catch(e){toast("That didn't save ("+(e&&(e.code||e.message)||"error")+"). Try again.");}finally{busy=false;render();}}
 async function startAuction(names,seat){
   const seats={};if(MODE==="shared"&&seat>=0)seats[seat]=ME;
-  await lref().update({auction:{active:true,id:Date.now().toString(36),names,seats,started:Date.now()},lot:null,sold:null,unsold:null});
+  await lref().update({auction:{active:true,id:Date.now().toString(36),names,seats,turn:0,started:Date.now()},lot:null,sold:null,unsold:null});
 }
 async function claim(t){
   if(mySeat()!==null){toast("You already have a team.");return;}
@@ -372,8 +379,10 @@ async function claim(t){
 async function freeSeat(t){await lref("auction/seats/"+t).set(null);}
 async function nominate(pid){
   if(status(pid)==="sold"){toast("Already sold.");return;}
+  if(!canNominate()){toast("It's "+S.auction.names[turnTeam()]+"'s turn to bring up a player.");return;}
+  const by=turnTeam();
   const id=Math.random().toString(36).slice(2,9);
-  const r=await lref("lot").transaction(c=>(c&&c.status==="open")?undefined:{id,pid,bid:0,team:-1,bids:0,endsAt:now()+OPEN_MS,status:"open"});
+  const r=await lref("lot").transaction(c=>(c&&c.status==="open")?undefined:{id,pid,by,bid:0,team:-1,bids:0,endsAt:now()+OPEN_MS,status:"open"});
   if(!r.committed){toast("Another player is already on the block.");return;}
   if(S.unsold[pid]) await lref("unsold/"+pid).set(null);
 }
@@ -395,8 +404,14 @@ async function finalize(){
   try{
     const r=await lref("lot").transaction(c=>{if(!c||c.id!==lot.id||c.status!=="open"||now()<c.endsAt)return;return {...c,status:c.team>=0?"sold":"unsold"};});
     if(r.committed){
-      if(lot.team>=0) await lref().update({["sold/"+lot.pid]:{team:lot.team,price:lot.bid,at:Date.now()}});
-      else await lref().update({["unsold/"+lot.pid]:true});
+      const by=Number.isInteger(lot.by)?lot.by:turnTeam();
+      const upd={"auction/turn":0};
+      if(lot.team>=0) upd["sold/"+lot.pid]={team:lot.team,price:lot.bid,at:Date.now()}; else upd["unsold/"+lot.pid]=true;
+      // work out the next nominator after this sale is counted
+      const n={};for(let t=0;t<TEAMS;t++)n[t]=team(t).n+(lot.team===t?1:0);
+      let nt=(by+1)%TEAMS;for(let k=1;k<=TEAMS;k++){const t=(by+k)%TEAMS;if(n[t]<SQUAD){nt=t;break;}}
+      upd["auction/turn"]=nt;
+      await lref().update(upd);
     }
   }finally{finalizing=null;}
 }
@@ -451,7 +466,7 @@ function setupView(){
       <h2>New auction</h2>
       <p class="muted" style="margin:0">Five teams bid for IPL players. Each player has a base price set from their IPL stats and impact. The highest bid when the timer runs out wins the player.</p>
       <div class="rules"><div><b>₹100 Cr</b><span class="small muted">purse per team</span></div><div><b>15</b><span class="small muted">players max</span></div><div><b>8</b><span class="small muted">overseas max</span></div></div>
-      <p class="small muted" style="margin:0">The timer gives 20 seconds for an opening bid, and every new bid resets it to 12 seconds. Teams must keep at least ₹30 L for each empty squad slot.</p>
+      <p class="small muted" style="margin:0">Teams take turns bringing up a player (Team 1, then Team 2, and so on). The timer gives 20 seconds for an opening bid, and every new bid resets it to 12 seconds. Teams must keep at least ₹30 L for each empty squad slot.</p>
     </div>
     <div class="field" style="gap:10px">
       <h3>The five teams</h3>
@@ -472,8 +487,11 @@ function lotView(){
     let last="";
     if(lot&&lot.status!=="open"){const p=BYID[lot.pid];last=lot.status==="sold"?`<div class="note"><b>${esc(p.name)}</b> sold to <b>${esc(a.names[lot.team])}</b> for <b>${money(lot.bid)}</b></div>`:`<div class="note"><b>${esc(p.name)}</b> went unsold.</div>`;}
     return `<section class="lot ${lot&&lot.status==="sold"?"flash":""}" id="lot">${last}
-      <div class="pname">${isOwner()?"Bring the next player":"Waiting for the next player"}</div>
-      ${isOwner()?`<div class="row"><button class="btn gold" data-act="next">Next player</button><span class="note">or tap <b>Auction</b> on any player in the list.</span></div>`:`<div class="note">The auctioneer will bring up the next player.</div>`}
+      ${(()=>{const tt=turnTeam(),mine=MODE==="shared"&&mySeat()===tt;const nm=esc(a.names[tt]);
+        if(canNominate()) return `<div class="pname">${mine?"Your turn: bring up a player":MODE==="local"?nm+": bring up a player":nm+"'s turn to bring up a player"}</div>
+          ${!mine&&MODE==="shared"?`<div class="note">You're the auctioneer, so you can bring one up for ${nm} if they're away.</div>`:""}
+          <div class="row"><button class="btn gold" data-act="next">Surprise me</button><span class="note">or tap <b>Auction</b> on any player in the list below.</span></div>`;
+        return `<div class="pname">${nm}'s turn to bring up a player</div><div class="note">Waiting for them to choose. Bidding opens as soon as they do.</div>`;})()}
     </section>`;
   }
   const p=BYID[lot.pid],nb=nextBid(lot);
@@ -486,7 +504,7 @@ function lotView(){
   return `<section class="lot live" id="lot">
     <div class="row" style="gap:6px"><span class="chip">${p.role}</span><span class="chip">${esc(p.team)}</span>${p.os?'<span class="chip os">Overseas</span>':""}<span class="chip">#${p.rank} · base ${money(p.base)}</span></div>
     <div class="pname">${esc(p.name)}</div>
-    <div class="note">${statLine(p)}</div>
+    <div class="note">${statLine(p)}${Number.isInteger(lot.by)?" · brought up by "+esc(a.names[lot.by]):""}</div>
     <div class="lotgrid"><div><div class="lbl" style="color:inherit;opacity:.75">${lot.team<0?"Opening bid":"Current bid"}</div><div class="bidnow">${lot.team<0?money(p.base):money(lot.bid)}</div>
       <div class="leader">${lot.team<0?"No bids yet":"Held by <b>"+esc(a.names[lot.team])+"</b>"} · ${lot.bids||0} bid${lot.bids===1?"":"s"}</div></div>
       <div class="count" id="count">–</div></div>
@@ -497,14 +515,14 @@ function lotView(){
 function pursesView(){
   const a=S.auction,lot=S.lot;
   return `<section class="purses">${a.names.map((n,t)=>{const s=team(t);const lead=lot&&lot.status==="open"&&lot.team===t;
-    return `<div class="purse ${lead?"lead":""}"><div class="nm">${esc(n)}</div><div class="money">${money(s.left)}</div><div class="small muted">${s.n}/15 players · ${s.os} OS</div><div class="bar"><i style="width:${Math.max(0,100*s.left/PURSE)}%"></i></div></div>`}).join("")}</section>`;
+    return `<div class="purse ${lead?"lead":""}"><div class="nm">${esc(n)}${(!lot||lot.status!=="open")&&t===turnTeam()?' <span class="chip you">Turn</span>':""}</div><div class="money">${money(s.left)}</div><div class="small muted">${s.n}/15 players · ${s.os} OS</div><div class="bar"><i style="width:${Math.max(0,100*s.left/PURSE)}%"></i></div></div>`}).join("")}</section>`;
 }
 function catalogue(withActions){
   const u=UI;const counts={available:0,sold:0,unsold:0};
   PLAYERS.forEach(p=>{const s=status(p.id);if(s==="live"||s==="available")counts.available++;else counts[s]++;});
   let list=PLAYERS.filter(p=>{const s=status(p.id);const tabOk=u.tab==="available"?(s==="available"||s==="live"):s===u.tab;
     return tabOk&&(u.role==="ALL"||p.role===u.role||(u.role==="BAT"&&p.role==="WK"))&&(!u.q||p.name.toLowerCase().includes(u.q.toLowerCase())||p.team.toLowerCase()===u.q.toLowerCase());});
-  const canNom=withActions&&isOwner()&&!(S.lot&&S.lot.status==="open");
+  const canNom=withActions&&canNominate();
   return `<div class="seg" role="tablist">${[["available","Available"],["sold","Sold"],["unsold","Unsold"]].map(([k,l])=>`<button role="tab" aria-selected="${u.tab===k}" data-tab="${k}">${l} · ${counts[k]}</button>`).join("")}</div>
   <div class="filters"><input type="search" id="q" placeholder="Search player or IPL team" value="${esc(u.q)}" aria-label="Search players">
     <select id="role" aria-label="Role">${[["ALL","All roles"],["BAT","Batters"],["BOWL","Bowlers"],["AR","All-rounders"],["WK","Keepers"]].map(([v,l])=>`<option value="${v}" ${u.role===v?"selected":""}>${l}</option>`).join("")}</select></div>
@@ -529,7 +547,7 @@ function roomView(){
   const a=S.auction;
   const sales=Object.entries(S.sold).sort((x,y)=>(y[1].at||0)-(x[1].at||0)).slice(0,20);
   const invite=isOwner()?`<details class="panel"><summary>Invite friends</summary><div style="display:grid;gap:8px;margin-top:10px">${a.names.map((n,i)=>{const ph=PHONES[pkey(n)]||"";return `<div class="nrow"><b>${esc(n)}</b><input type="tel" id="rphone${i}" inputmode="tel" placeholder="WhatsApp no. with country code" value="${esc(ph)}" aria-label="${esc(n)} WhatsApp number"><span class="row" style="gap:6px;flex-wrap:nowrap"><a class="btn wa ${okPhone(ph)?"":"off"}" id="rwa${i}" href="${esc(waFor(n,ph))}" target="_blank" rel="noopener">WhatsApp</a><button class="btn" data-copyteam="${i}">Copy</button></span></div>`}).join("")}</div></details>`:"";
-  const ownerTools=isOwner()?`<details class="panel"><summary>Auctioneer tools</summary><div class="row" style="margin-top:10px"><button class="btn" data-act="undo">Undo last sale</button><button class="btn danger" data-act="askreset">End and reset auction</button></div>
+  const ownerTools=isOwner()?`<details class="panel"><summary>Auctioneer tools</summary><div class="row" style="margin-top:10px"><button class="btn" data-act="skip">Skip ${esc(a.names[turnTeam()])}'s turn</button><button class="btn" data-act="undo">Undo last sale</button><button class="btn danger" data-act="askreset">End and reset auction</button></div>
     ${confirmReset?`<div class="callout row" style="margin-top:10px;justify-content:space-between"><span>Reset clears every team and sale for everyone.</span><span class="row"><button class="btn danger" data-act="reset">Reset</button><button class="btn" data-act="cancel">Cancel</button></span></div>`:""}</details>`:"";
   return `${lotView()}${pursesView()}
   <div class="desk">
@@ -568,6 +586,7 @@ document.addEventListener("click",e=>{
   if(a==="start"){names=names.map((n,i)=>(document.getElementById("name"+i).value.trim()||"Team "+(i+1)).slice(0,24));ls("ipl-auction-names",JSON.stringify(names));
     const sel=document.getElementById("myteam");run(()=>startAuction(names,sel?+sel.value:-1));}
   if(a==="next")run(nextRandom);
+  if(a==="skip")run(()=>lref("auction/turn").set(nextTurn(turnTeam())));
   if(a==="undo")run(undoLast);
   if(a==="askreset"){confirmReset=true;render();}
   if(a==="cancel"){confirmReset=false;render();}
